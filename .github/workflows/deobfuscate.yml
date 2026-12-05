@@ -1,0 +1,37 @@
+name: deobfuscate
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the Luau runtime
+        working-directory: Deobfuscator/deobf
+        run: |
+          curl -sL -o /tmp/luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
+          unzip -oq /tmp/luau.zip -d bin
+          chmod +x bin/luau bin/luau-ast
+      - name: Deobfuscate
+        working-directory: Deobfuscator/deobf
+        run: |
+          engine=$(cat engine.txt)
+          rm -f out.lua
+          if [ "$engine" = "v14" ]; then
+            python cli.py input.lua -o out.lua
+          else
+            python deob.py input.lua -o out.lua --obfuscator "$engine"
+          fi
+      - name: Publish the result
+        run: |
+          git config user.name "deobfuscate-bot"
+          git config user.email "deobfuscate-bot@users.noreply.github.com"
+          git add -f Deobfuscator/deobf/out.lua
+          git commit -m "deobfuscated result" || true
+          git push
