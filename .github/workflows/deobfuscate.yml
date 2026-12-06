@@ -6,28 +6,76 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - name: Pick the engine
+        run: |
+          engine=$(head -n 1 Deobfuscator/deobf/engine.txt | sed 's/[^a-z0-9_]//g')
+          echo "ENGINE=$engine" >> "$GITHUB_ENV"
+          echo "Using $engine"
+
       - uses: actions/setup-python@v5
+        if: env.ENGINE == 'harness_v15' || env.ENGINE == 'harness_v14' || env.ENGINE == 'node_v15'
         with:
           python-version: "3.12"
+
       - name: Install the Luau runtime
-        working-directory: Deobfuscator/deobf
+        if: env.ENGINE == 'harness_v15' || env.ENGINE == 'harness_v14' || env.ENGINE == 'node_v15'
         run: |
           curl -sL -o /tmp/luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
-          unzip -oq /tmp/luau.zip -d bin
-          chmod +x bin/luau bin/luau-ast
-      - name: Deobfuscate
+          unzip -oq /tmp/luau.zip -d /tmp/luau
+          chmod +x /tmp/luau/* || true
+          sudo cp /tmp/luau/* /usr/local/bin/ || true
+
+      - name: Engine - repository harness (v15)
+        if: env.ENGINE == 'harness_v15'
         working-directory: Deobfuscator/deobf
         run: |
-          engine=$(cat engine.txt)
-          rm -f out.lua
-          if [ "$engine" = "v14" ]; then
-            python cli.py input.lua -o out.lua
+          mkdir -p bin
+          cp /tmp/luau/* bin/ 2>/dev/null || true
+          chmod +x bin/* 2>/dev/null || true
+          python deob.py input.lua -o out.lua --obfuscator luraph_v15
+
+      - name: Engine - v14 front end (14.7 to 14.9)
+        if: env.ENGINE == 'harness_v14'
+        working-directory: Deobfuscator/deobf
+        run: |
+          mkdir -p bin
+          cp /tmp/luau/* bin/ 2>/dev/null || true
+          chmod +x bin/* 2>/dev/null || true
+          v14=$(sed -n 2p engine.txt)
+          if [ -n "$v14" ]; then
+            python cli.py input.lua -o out.lua --engine "$v14"
           else
-            python deob.py input.lua -o out.lua --obfuscator "$engine"
+            python cli.py input.lua -o out.lua
           fi
+
+      - name: Engine - static Rust lifter (v15)
+        if: env.ENGINE == 'rust_v15'
+        run: |
+          git clone --depth 1 https://github.com/tumbalakbseu2-oss/Luraph_v15-deobfuscator-build-with-rust.git /tmp/rust
+          cd /tmp/rust
+          cargo build --release --quiet
+          ./target/release/luraph_deobf_rs -i "$GITHUB_WORKSPACE/Deobfuscator/deobf/input.lua" -o "$GITHUB_WORKSPACE/Deobfuscator/deobf/out.lua" --clean --no-progress
+
+      - name: Engine - Node engine (v15)
+        if: env.ENGINE == 'node_v15'
+        run: |
+          git clone --depth 1 https://github.com/caomod2077/Deobfuscator-Luraph-V15.git /tmp/node
+          cd /tmp/node
+          mkdir -p bin
+          for name in luau luau-ast; do
+            if [ -f "/tmp/luau/$name" ]; then
+              cp "/tmp/luau/$name" "bin/$name"
+              cp "/tmp/luau/$name" "bin/$name.exe"
+              chmod +x "bin/$name" "bin/$name.exe"
+            fi
+          done
+          export PYTHON_BIN=python3
+          node deob.js "$GITHUB_WORKSPACE/Deobfuscator/deobf/input.lua" -o "$GITHUB_WORKSPACE/Deobfuscator/deobf/out.lua"
+
       - name: Publish the result
         run: |
           git config user.name "deobfuscate-bot"
