@@ -21,35 +21,43 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the Luau runtime
+      - name: Install the Luau tools
         if: env.ENGINE == 'harness_v15' || env.ENGINE == 'harness_v14' || env.ENGINE == 'node_v15'
         run: |
           curl -sL -o /tmp/luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
           unzip -oq /tmp/luau.zip -d /tmp/luau
           chmod +x /tmp/luau/* || true
-          sudo cp /tmp/luau/* /usr/local/bin/ || true
+
+      # Stock Luau freezes the vector metatable, so the Roblox members the
+      # protected script calls (v:Dot, v.Magnitude, ...) stay nil and the VM dies
+      # with "attempt to call a nil value". The repository ships the build script
+      # for a patched runtime; without it every harness run fails.
+      - name: Build the patched Luau runtime
+        if: env.ENGINE == 'harness_v15' || env.ENGINE == 'harness_v14'
+        working-directory: Deobfuscator/deobf
+        run: |
+          mkdir -p bin
+          cp /tmp/luau/luau /tmp/luau/luau-ast /tmp/luau/luau-compile bin/ 2>/dev/null || true
+          chmod +x bin/* 2>/dev/null || true
+          python build_luau.py || echo "::warning::the patched runtime did not build, so the stock one is used"
 
       - name: Engine - repository harness (v15)
         if: env.ENGINE == 'harness_v15'
         working-directory: Deobfuscator/deobf
         run: |
-          mkdir -p bin
-          cp /tmp/luau/* bin/ 2>/dev/null || true
-          chmod +x bin/* 2>/dev/null || true
-          python deob.py input.lua -o out.lua --obfuscator luraph_v15
+          set -o pipefail
+          python deob.py input.lua -o out.lua --obfuscator luraph_v15 2>&1 | tee last-run.log
 
       - name: Engine - v14 front end (14.7 to 14.9)
         if: env.ENGINE == 'harness_v14'
         working-directory: Deobfuscator/deobf
         run: |
-          mkdir -p bin
-          cp /tmp/luau/* bin/ 2>/dev/null || true
-          chmod +x bin/* 2>/dev/null || true
+          set -o pipefail
           v14=$(sed -n 2p engine.txt)
           if [ -n "$v14" ]; then
-            python cli.py input.lua -o out.lua --engine "$v14"
+            python cli.py input.lua -o out.lua --engine "$v14" --timeout 300 --budget 300 2>&1 | tee last-run.log
           else
-            python cli.py input.lua -o out.lua
+            python cli.py input.lua -o out.lua --timeout 300 --budget 300 2>&1 | tee last-run.log
           fi
 
       - name: Engine - static Rust lifter (v15)
@@ -83,3 +91,14 @@ jobs:
           git add -f Deobfuscator/deobf/out.lua
           git commit -m "deobfuscated result" || true
           git push
+
+      # Kept even when the engine failed: the app reads it back so the run
+      # reports what the engine said instead of a bare exit code.
+      - name: Keep the run log
+        if: always()
+        run: |
+          git config user.name "deobfuscate-bot"
+          git config user.email "deobfuscate-bot@users.noreply.github.com"
+          git add -f Deobfuscator/deobf/last-run.log 2>/dev/null || exit 0
+          git commit -m "run log" || exit 0
+          git push || true
